@@ -37,11 +37,13 @@
     </header>
 
     <div class="layout">
-      <!-- Плеер. Он же загружает плейлист с YouTube, поэтому список собирается сам -->
+      <!-- Плеер. Видео с YouTube играют в плеере YouTube (он же загружает плейлист),
+           видео с VK — во встроенном плеере VK на том же месте -->
       <section class="player-col" aria-label="Плеер">
         <div class="player-card" id="playerCard">
-          <div class="player-frame">
+          <div class="player-frame" id="playerFrame" data-kind="yt">
             <div id="ytPlayer"></div>
+            <div class="vk-box" id="vkBox"></div>
             <div class="player-placeholder" id="playerPlaceholder">
               <span class="spinner" aria-hidden="true"></span>
               <span>Загружаю плейлист…</span>
@@ -51,6 +53,7 @@
             <div class="now-text">
               <span class="now-label" id="nowLabel">Сейчас</span>
               <span class="now-title" id="nowTitle">—</span>
+              <a class="source-link" id="sourceLink" href="#" target="_blank" rel="noopener noreferrer" hidden></a>
             </div>
             <div class="now-controls">
               <button class="ctrl" id="prevBtn" type="button" aria-label="Предыдущее видео" disabled>
@@ -77,7 +80,7 @@
           <li class="video skeleton"></li>
         </ol>
         <div class="error" id="error" hidden>
-          <p class="error-title">Не получилось загрузить плейлист 😔</p>
+          <p class="error-title" id="errorTitle">Не получилось загрузить плейлист 😔</p>
           <p>Возможно, YouTube у тебя открывается медленно или не открывается совсем. Попробуй обновить страницу или включить VPN.</p>
           <a class="btn" id="errorLink" href="#" target="_blank" rel="noopener noreferrer">Открыть плейлист на YouTube</a>
         </div>

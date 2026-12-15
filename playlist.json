@@ -1,5 +1,20 @@
 {
   "title": "Новогодний плейлист с Пашей Техником",
   "subtitle": "Все новогодние видео по порядку. Выбирай любое из списка или смотри подряд 🎬",
-  "youtubePlaylist": "https://youtube.com/playlist?list=PLc3jH98Cj7L4"
+  "youtubePlaylist": "https://youtube.com/playlist?list=PLc3jH98Cj7L4",
+  "insert": [
+    {
+      "position": 4,
+      "title": "Новогоднее видео с VK",
+      "vk": "https://vkvideo.ru/video-124254828_456240200?list=8d71c36d5888eb70d4"
+    },
+    {
+      "position": 5,
+      "title": "Новогоднее видео с VK",
+      "vk": "https://vkvideo.ru/video-124254828_456240197?list=68a5635b4d4d619313"
+    }
+  ],
+  "hide": [
+    "ковш огонёк"
+  ]
 }

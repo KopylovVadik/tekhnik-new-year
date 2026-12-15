@@ -151,38 +151,51 @@
 
   // Сколько ждать YouTube, прежде чем показать сообщение об ошибке.
   const LOAD_TIMEOUT = 15000;
-  const TITLE_CACHE_KEY = 'tekhnik-ny-titles-v1';
+  // Сколько ждать названий видео, прежде чем показать список (нужны, чтобы скрыть лишние).
+  const TITLE_WAIT = 3500;
+  const META_CACHE_KEY = 'tekhnik-ny-meta-v2';
   const DESKTOP = window.matchMedia('(min-width: 960px)');
 
   const playerCard = $('#playerCard');
+  const frame = $('#playerFrame');
+  const vkBox = $('#vkBox');
+  const placeholder = $('#playerPlaceholder');
   const listEl = $('#videos');
   const prevBtn = $('#prevBtn');
   const nextBtn = $('#nextBtn');
+  const sourceLink = $('#sourceLink');
 
+  let cfg = {};
   let player = null;
-  let ids = [];
-  let loaded = false;
-  let failed = false;
-  let loadTimer = 0;
-  let tapTimer = 0;
+  let playerReady = false;
+  let ytIds = [];
+  let ytState = 'loading'; // loading | ok | failed
+  let items = []; // общий список: видео с YouTube и вставки с VK
+  let built = false;
   let currentIndex = -1;
   let isPlaying = false;
   let lastState = -1;
-  let titles = {};
+  let loadTimer = 0;
+  let tapTimer = 0;
+  let meta = {}; // id видео YouTube → { t: название, a: канал }
 
   try {
-    titles = JSON.parse(localStorage.getItem(TITLE_CACHE_KEY) || '{}') || {};
+    meta = JSON.parse(localStorage.getItem(META_CACHE_KEY) || '{}') || {};
   } catch (err) {
-    titles = {};
+    meta = {};
   }
 
-  function saveTitles() {
+  function saveMeta() {
     try {
-      localStorage.setItem(TITLE_CACHE_KEY, JSON.stringify(titles));
+      localStorage.setItem(META_CACHE_KEY, JSON.stringify(meta));
     } catch (err) {
       /* приватный режим: просто не кэшируем */
     }
   }
+
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  /* ---------- Разбор ссылок ---------- */
 
   // Принимает и ссылку на плейлист, и голый ID.
   function parsePlaylistId(value) {
@@ -191,6 +204,56 @@
     if (m) return m[1];
     return /^[\w-]{10,}$/.test(s) ? s : null;
   }
+
+  function parseYouTubeVideoId(value) {
+    const s = String(value || '').trim();
+    const m = s.match(/(?:[?&]v=|youtu\.be\/|\/embed\/|\/shorts\/|\/live\/)([\w-]{11})/);
+    if (m) return m[1];
+    return /^[\w-]{11}$/.test(s) && /[A-Z0-9_-]/.test(s) ? s : null;
+  }
+
+  // Понимает ссылку на видео VK (vkvideo.ru/video-123_456) и код вставки (video_ext.php?oid=…&id=…&hash=…).
+  function parseVk(value) {
+    const s = String(value || '');
+    let m = s.match(/video_ext\.php\?[^"'\s]*/);
+    if (m) {
+      const q = new URLSearchParams(m[0].split('?')[1].replace(/&amp;/g, '&'));
+      if (q.get('oid') && q.get('id')) return { oid: q.get('oid'), vid: q.get('id'), hash: q.get('hash') || '' };
+    }
+    m = s.match(/video(-?\d+)_(\d+)/);
+    return m ? { oid: m[1], vid: m[2], hash: '' } : null;
+  }
+
+  function vkEmbedUrl(item, autoplay) {
+    let url = `https://vkvideo.ru/video_ext.php?oid=${item.oid}&id=${item.vid}&hd=2`;
+    if (item.hash) url += `&hash=${encodeURIComponent(item.hash)}`;
+    if (autoplay) url += '&autoplay=1';
+    return url;
+  }
+
+  /* ---------- Какие видео скрыть ---------- */
+
+  const normalize = (s) => String(s || '').toLowerCase().replace(/ё/g, 'е');
+
+  // Правило — ID или ссылка на видео YouTube, либо слова, которые все есть в названии или в имени канала.
+  function isHidden(id) {
+    const rules = Array.isArray(cfg.hide) ? cfg.hide : [];
+    for (const rule of rules) {
+      const ruleId = parseYouTubeVideoId(rule);
+      if (ruleId) {
+        if (ruleId === id) return true;
+        continue;
+      }
+      const words = normalize(rule).split(/\s+/).filter(Boolean);
+      const m = meta[id];
+      if (!words.length || !m) continue;
+      const hay = normalize(`${m.t} ${m.a}`);
+      if (words.every((w) => hay.includes(w))) return true;
+    }
+    return false;
+  }
+
+  /* ---------- Загрузка ---------- */
 
   function renderTitle(title) {
     // последние три слова выделяем золотым курсивом, как в шапке по умолчанию
@@ -203,25 +266,7 @@
     h1.appendChild(em);
   }
 
-  function fail() {
-    if (loaded || failed) return;
-    failed = true;
-    clearTimeout(loadTimer);
-    listEl.textContent = '';
-    $('#count').textContent = '';
-    $('#error').hidden = false;
-    playerCard.classList.add('failed');
-    const placeholder = $('#playerPlaceholder');
-    if (player) {
-      placeholder.classList.add('gone'); // ошибку покажет сам плеер YouTube
-    } else {
-      placeholder.classList.remove('gone');
-      placeholder.textContent = 'YouTube не открылся';
-    }
-  }
-
   async function init() {
-    let cfg = {};
     try {
       const res = await fetch('playlist.json', { cache: 'no-cache' });
       if (res.ok) cfg = await res.json();
@@ -237,7 +282,7 @@
 
     const listId = parsePlaylistId(cfg.youtubePlaylist);
     if (!listId) {
-      fail();
+      ytFailed();
       return;
     }
 
@@ -245,13 +290,22 @@
     $('#ytLink').href = url;
     $('#errorLink').href = url;
 
-    loadTimer = setTimeout(fail, LOAD_TIMEOUT);
+    loadTimer = setTimeout(ytFailed, LOAD_TIMEOUT);
     window.onYouTubeIframeAPIReady = () => createPlayer(listId);
     const script = document.createElement('script');
     script.src = 'https://www.youtube.com/iframe_api';
     script.async = true;
-    script.onerror = fail; // YouTube недоступен
+    script.onerror = ytFailed; // YouTube недоступен
     document.head.appendChild(script);
+  }
+
+  // YouTube не загрузился: показываем то, что есть (видео с VK), и сообщение.
+  function ytFailed() {
+    if (ytState !== 'loading') return;
+    ytState = 'failed';
+    clearTimeout(loadTimer);
+    if (!$('#ytLink').getAttribute('href').startsWith('http')) $('#ytLink').hidden = true;
+    build();
   }
 
   function createPlayer(listId) {
@@ -263,94 +317,36 @@
   }
 
   function onReady() {
-    $('#playerPlaceholder').classList.add('gone');
+    playerReady = true;
     waitForPlaylist(0);
   }
 
   // Список ID плейлиста появляется в плеере не сразу после загрузки.
   function waitForPlaylist(tries) {
-    if (loaded || failed) return;
+    if (ytState !== 'loading' || !player) return;
     const list = player.getPlaylist && player.getPlaylist();
     if (list && list.length) {
-      onPlaylist(list);
+      gotPlaylist(list);
     } else if (tries < 48) {
       setTimeout(() => waitForPlaylist(tries + 1), 250);
     }
   }
 
-  function onPlaylist(list) {
-    if (loaded || failed) return;
-    loaded = true;
+  async function gotPlaylist(list) {
+    if (ytState !== 'loading') return;
+    ytState = 'ok';
     clearTimeout(loadTimer);
-    ids = list.slice();
-    renderList();
-    setCurrent(Math.max(0, player.getPlaylistIndex ? player.getPlaylistIndex() : 0));
-    fetchTitles();
+    ytIds = list.slice();
+    // ждём названия (из кэша — мгновенно), чтобы сразу убрать скрытые видео
+    const titles = fetchAllMeta();
+    await Promise.race([titles, sleep(TITLE_WAIT)]);
+    build();
   }
 
-  /* ---------- Список ---------- */
+  /* ---------- Названия видео YouTube ---------- */
 
-  function titleFor(i) {
-    return titles[ids[i]] || `Видео ${i + 1}`;
-  }
-
-  function renderList() {
-    $('#count').textContent = `${ids.length} видео`;
-    listEl.textContent = '';
-    const frag = document.createDocumentFragment();
-
-    ids.forEach((id, i) => {
-      const li = document.createElement('li');
-      li.className = 'video';
-      li.dataset.index = i;
-      li.dataset.id = id;
-
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'video-btn';
-      btn.addEventListener('click', () => playIndex(i));
-
-      const thumb = document.createElement('span');
-      thumb.className = 'thumb';
-      const img = document.createElement('img');
-      img.src = `https://i.ytimg.com/vi/${id}/mqdefault.jpg`;
-      img.alt = '';
-      img.loading = 'lazy';
-      img.decoding = 'async';
-      thumb.appendChild(img);
-
-      const num = document.createElement('span');
-      num.className = 'num';
-      num.textContent = i + 1;
-      thumb.appendChild(num);
-
-      const badge = document.createElement('span');
-      badge.className = 'playing-badge';
-      badge.innerHTML = '<span class="eq" aria-hidden="true"><span></span><span></span><span></span></span>';
-      thumb.appendChild(badge);
-
-      const title = document.createElement('span');
-      title.className = `video-title${titles[id] ? '' : ' pending'}`;
-      title.textContent = titleFor(i);
-
-      btn.append(thumb, title);
-      li.appendChild(btn);
-      frag.appendChild(li);
-    });
-
-    listEl.appendChild(frag);
-  }
-
-  function updateTitle(id) {
-    listEl.querySelectorAll(`[data-id="${CSS.escape(id)}"] .video-title`).forEach((el) => {
-      el.textContent = titles[id];
-      el.classList.remove('pending');
-    });
-    if (ids[currentIndex] === id) $('#nowTitle').textContent = titles[id];
-  }
-
-  // Названия берём из oEmbed YouTube, а если он не отвечает, через noembed.com.
-  async function fetchTitle(id) {
+  // Берём из oEmbed YouTube, а если он не отвечает, через noembed.com.
+  async function fetchMeta(id) {
     const watch = encodeURIComponent(`https://www.youtube.com/watch?v=${id}`);
     const endpoints = [
       `https://www.youtube.com/oembed?format=json&url=${watch}`,
@@ -361,7 +357,7 @@
         const res = await fetch(url);
         if (!res.ok) continue;
         const data = await res.json();
-        if (data && data.title) return data.title;
+        if (data && data.title) return { t: data.title, a: data.author_name || '' };
       } catch (err) {
         /* пробуем следующий источник */
       }
@@ -369,41 +365,210 @@
     return null;
   }
 
-  async function fetchTitles() {
-    const queue = [...new Set(ids)].filter((id) => !titles[id]);
+  async function fetchAllMeta() {
+    const queue = [...new Set(ytIds)].filter((id) => !meta[id]);
     const worker = async () => {
       while (queue.length) {
         const id = queue.shift();
-        const title = await fetchTitle(id);
-        if (title) {
-          titles[id] = title;
-          updateTitle(id);
-          saveTitles();
+        const m = await fetchMeta(id);
+        if (m) {
+          meta[id] = m;
+          saveMeta();
+          onMeta(id);
         }
       }
     };
     await Promise.all([worker(), worker(), worker(), worker()]);
   }
 
+  // Пришло название: обновляем подписи, а если видео надо скрыть, пересобираем список.
+  function onMeta(id) {
+    if (!built) return;
+    if (isHidden(id) && items.some((it) => it.kind === 'yt' && it.id === id)) {
+      build();
+      return;
+    }
+    items.forEach((it, i) => {
+      if (it.kind !== 'yt' || it.id !== id) return;
+      const el = listEl.querySelector(`.video[data-index="${i}"] .video-title`);
+      if (el) {
+        el.textContent = meta[id].t;
+        el.classList.remove('pending');
+      }
+      if (i === currentIndex) $('#nowTitle').textContent = meta[id].t;
+    });
+  }
+
+  /* ---------- Общий список ---------- */
+
+  function computeItems() {
+    const list = ytIds.filter((id) => !isHidden(id)).map((id) => ({ kind: 'yt', id, key: `yt:${id}` }));
+
+    const inserts = (Array.isArray(cfg.insert) ? cfg.insert : [])
+      .map((x) => {
+        const v = parseVk(x.vk);
+        if (!v) return null;
+        const link = String(x.vk).trim();
+        return {
+          kind: 'vk',
+          ...v,
+          key: `vk:${v.oid}_${v.vid}`,
+          title: x.title || 'Новогоднее видео с VK',
+          thumb: x.thumb || '',
+          url: /^https?:\/\//.test(link) && !/video_ext/.test(link) ? link : `https://vkvideo.ru/video${v.oid}_${v.vid}`,
+          position: Number(x.position) || Infinity,
+        };
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.position - b.position);
+
+    // «position»: каким по счёту видео должно стоять в итоговом списке
+    for (const it of inserts) {
+      const at = Math.min(Math.max(it.position - 1, 0), list.length);
+      list.splice(at, 0, it);
+    }
+    return list;
+  }
+
+  function titleFor(it, i) {
+    if (it.kind === 'vk') return it.title;
+    return (meta[it.id] && meta[it.id].t) || `Видео ${i + 1}`;
+  }
+
+  function build() {
+    const prevKey = items[currentIndex] ? items[currentIndex].key : null;
+    items = computeItems();
+    built = true;
+
+    const err = $('#error');
+    if (ytState === 'failed') {
+      $('#errorTitle').textContent = items.length
+        ? 'Видео с YouTube не загрузились 😔'
+        : 'Не получилось загрузить плейлист 😔';
+      err.hidden = false;
+    } else {
+      err.hidden = true;
+    }
+
+    if (!items.length) {
+      listEl.textContent = '';
+      $('#count').textContent = '';
+      playerCard.classList.add('failed');
+      if (player) {
+        placeholder.classList.add('gone'); // ошибку покажет сам плеер YouTube
+      } else {
+        placeholder.classList.remove('gone');
+        placeholder.textContent = 'YouTube не открылся';
+      }
+      return;
+    }
+
+    playerCard.classList.remove('failed');
+    renderList();
+
+    const keep = prevKey ? items.findIndex((it) => it.key === prevKey) : -1;
+    if (keep >= 0) setCurrent(keep);
+    else select(0, false);
+  }
+
+  function renderList() {
+    $('#count').textContent = `${items.length} видео`;
+    listEl.textContent = '';
+    const frag = document.createDocumentFragment();
+
+    items.forEach((it, i) => {
+      const li = document.createElement('li');
+      li.className = 'video';
+      li.dataset.index = i;
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'video-btn';
+      btn.addEventListener('click', () => playIndex(i));
+
+      const thumb = document.createElement('span');
+      thumb.className = 'thumb';
+      const src = it.kind === 'yt' ? `https://i.ytimg.com/vi/${it.id}/mqdefault.jpg` : it.thumb;
+      if (src) {
+        const img = document.createElement('img');
+        img.src = src;
+        img.alt = '';
+        img.loading = 'lazy';
+        img.decoding = 'async';
+        thumb.appendChild(img);
+      } else {
+        const ph = document.createElement('span');
+        ph.className = 'vk-ph';
+        ph.textContent = 'VK Видео';
+        thumb.appendChild(ph);
+      }
+
+      const num = document.createElement('span');
+      num.className = 'num';
+      num.textContent = i + 1;
+      thumb.appendChild(num);
+
+      if (it.kind === 'vk') {
+        const badge = document.createElement('span');
+        badge.className = 'src-badge';
+        badge.textContent = 'VK';
+        thumb.appendChild(badge);
+      }
+
+      const playing = document.createElement('span');
+      playing.className = 'playing-badge';
+      playing.innerHTML = '<span class="eq" aria-hidden="true"><span></span><span></span><span></span></span>';
+      thumb.appendChild(playing);
+
+      const known = it.kind === 'vk' || (meta[it.id] && meta[it.id].t);
+      const title = document.createElement('span');
+      title.className = `video-title${known ? '' : ' pending'}`;
+      title.textContent = titleFor(it, i);
+
+      btn.append(thumb, title);
+      li.appendChild(btn);
+      frag.appendChild(li);
+    });
+
+    listEl.appendChild(frag);
+  }
+
   /* ---------- Что играет сейчас ---------- */
 
   function setCurrent(i) {
-    if (i < 0 || i >= ids.length) return;
+    const it = items[i];
+    if (!it) return;
     currentIndex = i;
 
     listEl.querySelectorAll('.video.current').forEach((el) => el.classList.remove('current', 'is-playing'));
     const li = listEl.querySelector(`.video[data-index="${i}"]`);
     if (li) {
       li.classList.add('current');
-      li.classList.toggle('is-playing', isPlaying);
       // на компьютере список прокручивается сам, чтобы текущее видео было видно
       if (DESKTOP.matches) revealInList(li);
     }
+    updatePlayingBadge();
 
-    $('#nowLabel').textContent = `Сейчас · ${i + 1} из ${ids.length}`;
-    $('#nowTitle').textContent = titleFor(i);
+    $('#nowLabel').textContent = `Сейчас · ${i + 1} из ${items.length}`;
+    $('#nowTitle').textContent = titleFor(it, i);
+
+    sourceLink.hidden = false;
+    if (it.kind === 'vk') {
+      sourceLink.href = it.url;
+      sourceLink.textContent = 'Открыть в VK Видео ↗';
+    } else {
+      sourceLink.href = `https://www.youtube.com/watch?v=${it.id}`;
+      sourceLink.textContent = 'Открыть на YouTube ↗';
+    }
+
     prevBtn.disabled = i <= 0;
-    nextBtn.disabled = i >= ids.length - 1;
+    nextBtn.disabled = i >= items.length - 1;
+  }
+
+  function updatePlayingBadge() {
+    const li = listEl.querySelector('.video.current');
+    const it = items[currentIndex];
+    if (li && it) li.classList.toggle('is-playing', it.kind === 'yt' && isPlaying);
   }
 
   // Прокручивает только сам список, не всю страницу.
@@ -416,25 +581,47 @@
     if (delta) listEl.scrollBy({ top: delta, behavior: reduceMotion ? 'auto' : 'smooth' });
   }
 
-  function syncFromPlayer() {
-    if (!player || !loaded) return;
-    const i = player.getPlaylistIndex ? player.getPlaylistIndex() : -1;
-    if (typeof i === 'number' && i >= 0 && i !== currentIndex) setCurrent(i);
+  // Показывает видео в плеере: YouTube — в плеере YouTube, VK — во встроенном плеере VK.
+  function select(i, autoplay) {
+    const it = items[i];
+    if (!it) return;
+    setCurrent(i);
+    clearTimeout(tapTimer);
+    playerCard.classList.remove('needs-tap');
 
-    const data = player.getVideoData ? player.getVideoData() : null;
-    if (data && data.video_id && data.title && !titles[data.video_id]) {
-      titles[data.video_id] = data.title;
-      updateTitle(data.video_id);
-      saveTitles();
+    if (it.kind === 'yt') {
+      vkBox.textContent = '';
+      frame.dataset.kind = 'yt';
+      if (!playerReady) return;
+      placeholder.classList.add('gone');
+      if (autoplay) {
+        player.loadVideoById(it.id);
+        expectPlayback();
+      } else {
+        player.cueVideoById(it.id);
+      }
+    } else {
+      if (playerReady) {
+        try { player.pauseVideo(); } catch (err) { /* плеер ещё не готов */ }
+      }
+      isPlaying = false;
+      frame.dataset.kind = 'vk';
+      placeholder.classList.add('gone');
+      const f = document.createElement('iframe');
+      f.src = vkEmbedUrl(it, autoplay);
+      f.title = it.title;
+      f.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture; screen-wake-lock';
+      f.allowFullscreen = true;
+      vkBox.textContent = '';
+      vkBox.appendChild(f);
     }
-
-    const li = listEl.querySelector('.video.current');
-    if (li) li.classList.toggle('is-playing', isPlaying);
   }
 
   function onStateChange(e) {
     const S = window.YT.PlayerState;
     lastState = e.data;
+    if (ytState === 'loading') waitForPlaylist(0);
+
     if (e.data === S.PLAYING) {
       isPlaying = true;
       clearTimeout(tapTimer);
@@ -442,14 +629,29 @@
     } else if (e.data !== S.BUFFERING) {
       isPlaying = false;
     }
-    if (!loaded) waitForPlaylist(0);
-    syncFromPlayer();
+
+    // название текущего видео можно взять прямо из плеера
+    const data = player.getVideoData ? player.getVideoData() : null;
+    if (data && data.video_id && data.title && !meta[data.video_id]) {
+      meta[data.video_id] = { t: data.title, a: data.author || '' };
+      saveMeta();
+      onMeta(data.video_id);
+    }
+
+    const it = items[currentIndex];
+    // видео закончилось: включаем следующее из общего списка
+    if (built && e.data === S.ENDED && it && it.kind === 'yt' && currentIndex < items.length - 1) {
+      select(currentIndex + 1, true);
+      return;
+    }
+    updatePlayingBadge();
   }
 
   // Видео удалено или его запретили встраивать: переходим к следующему.
   function onError() {
-    if (!loaded) return;
-    if (currentIndex < ids.length - 1) setTimeout(() => player.nextVideo(), 1200);
+    const it = items[currentIndex];
+    if (!built || !it || it.kind !== 'yt') return;
+    if (currentIndex < items.length - 1) setTimeout(() => select(currentIndex + 1, true), 1200);
   }
 
   // На iPhone плеер не всегда начинает играть по кнопке со страницы: просим нажать ▶ в нём.
@@ -457,34 +659,34 @@
     clearTimeout(tapTimer);
     tapTimer = setTimeout(() => {
       const S = window.YT && window.YT.PlayerState;
-      if (!isPlaying && !(S && lastState === S.BUFFERING)) playerCard.classList.add('needs-tap');
+      const it = items[currentIndex];
+      if (it && it.kind === 'yt' && !isPlaying && !(S && lastState === S.BUFFERING)) {
+        playerCard.classList.add('needs-tap');
+      }
     }, 1800);
   }
 
   function playIndex(i) {
-    if (!loaded) return;
+    if (!built || !items[i]) return;
     if (!DESKTOP.matches) playerCard.scrollIntoView({ block: 'start', behavior: reduceMotion ? 'auto' : 'smooth' });
     if (i === currentIndex) {
       // то же видео: продолжаем с того же места, а не с начала
-      if (!isPlaying) {
+      const it = items[i];
+      if (it.kind === 'yt' && playerReady && !isPlaying) {
         player.playVideo();
         expectPlayback();
       }
       return;
     }
-    setCurrent(i);
-    player.playVideoAt(i);
-    expectPlayback();
+    select(i, true);
   }
 
   prevBtn.addEventListener('click', () => {
-    if (!loaded || currentIndex <= 0) return;
-    playIndex(currentIndex - 1);
+    if (currentIndex > 0) playIndex(currentIndex - 1);
   });
 
   nextBtn.addEventListener('click', () => {
-    if (!loaded || currentIndex >= ids.length - 1) return;
-    playIndex(currentIndex + 1);
+    if (currentIndex < items.length - 1) playIndex(currentIndex + 1);
   });
 
   initSnow();
