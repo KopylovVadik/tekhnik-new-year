@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b1730">
+  <meta name="color-scheme" content="dark">
+  <meta name="format-detection" content="telephone=no">
+  <title>Новогодний плейлист с Пашей Техником 🎄</title>
+  <meta name="description" content="Все новогодние видео с Пашей Техником на одной странице.">
+
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Новогодний плейлист с Пашей Техником 🎄">
+  <meta property="og:description" content="Все новогодние видео с Пашей Техником на одной странице.">
+  <meta property="og:image" content="https://kopylovvadik.github.io/tekhnik-new-year/og-image.png">
+  <meta name="twitter:card" content="summary_large_image">
+
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎄</text></svg>">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,700;1,600;1,700&display=swap">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="bg" aria-hidden="true"></div>
+  <canvas id="snow" aria-hidden="true"></canvas>
+
+  <div class="garland" id="garland" aria-hidden="true"></div>
+
+  <main class="page">
+    <header class="hero">
+      <p class="chip" id="countdown">🎄 Скоро Новый год</p>
+      <h1 id="title">Новогодний плейлист <em>с&nbsp;Пашей Техником</em></h1>
+      <p class="subtitle" id="subtitle">Все новогодние видео по порядку. Выбирай любое из списка или смотри подряд 🎬</p>
+    </header>
+
+    <div class="layout">
+      <!-- Плеер. Он же загружает плейлист с YouTube, поэтому список собирается сам -->
+      <section class="player-col" aria-label="Плеер">
+        <div class="player-card" id="playerCard">
+          <div class="player-frame">
+            <div id="ytPlayer"></div>
+            <div class="player-placeholder" id="playerPlaceholder">
+              <span class="spinner" aria-hidden="true"></span>
+              <span>Загружаю плейлист…</span>
+            </div>
+          </div>
+          <div class="now">
+            <div class="now-text">
+              <span class="now-label" id="nowLabel">Сейчас</span>
+              <span class="now-title" id="nowTitle">—</span>
+            </div>
+            <div class="now-controls">
+              <button class="ctrl" id="prevBtn" type="button" aria-label="Предыдущее видео" disabled>
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg>
+              </button>
+              <button class="ctrl" id="nextBtn" type="button" aria-label="Следующее видео" disabled>
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg>
+              </button>
+            </div>
+          </div>
+          <p class="tap-hint" id="tapHint">Нажми ▶ в плеере, чтобы включить</p>
+        </div>
+      </section>
+
+      <section class="list-col" aria-labelledby="listTitle">
+        <div class="list-head">
+          <h2 id="listTitle">Все видео</h2>
+          <span class="count" id="count"></span>
+        </div>
+        <ol class="videos" id="videos">
+          <li class="video skeleton"></li>
+          <li class="video skeleton"></li>
+          <li class="video skeleton"></li>
+          <li class="video skeleton"></li>
+        </ol>
+        <div class="error" id="error" hidden>
+          <p class="error-title">Не получилось загрузить плейлист 😔</p>
+          <p>Возможно, YouTube у тебя открывается медленно или не открывается совсем. Попробуй обновить страницу или включить VPN.</p>
+          <a class="btn" id="errorLink" href="#" target="_blank" rel="noopener noreferrer">Открыть плейлист на YouTube</a>
+        </div>
+      </section>
+    </div>
+
+    <footer class="footer">
+      <a id="ytLink" href="#" target="_blank" rel="noopener noreferrer">Плейлист на YouTube ↗</a>
+      <p>С наступающим! ✨</p>
+    </footer>
+  </main>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
